@@ -1,0 +1,74 @@
+name: Build RPM
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  rpm:
+    name: Fedora RPM (x86_64)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: >
+          dnf install -y cargo rust gcc alsa-lib-devel pkgconf-pkg-config
+          rpm-build ImageMagick
+
+      - name: Build binary and RPM
+        run: |
+          cargo build --locked --release
+          if [[ "$GITHUB_REF_NAME" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            version="${BASH_REMATCH[1]}"
+          else
+            version="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+
+          top="$RUNNER_TEMP/rpmbuild"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$top"/{BUILD,RPMS,SOURCES,SPECS,SRPMS} \
+            "$stage/usr/bin" \
+            "$stage/usr/share/applications" \
+            "$stage/usr/share/icons/hicolor/128x128/apps"
+
+          install -m 755 target/release/clickity "$stage/usr/bin/clickity"
+          install -m 755 installer/linux/clickity-launcher "$stage/usr/bin/clickity-launcher"
+          install -m 644 installer/linux/clickity.desktop "$stage/usr/share/applications/clickity.desktop"
+          magick "assets/clickity-icon.ico[0]" -resize 128x128 \
+            "$stage/usr/share/icons/hicolor/128x128/apps/clickity.png"
+
+          cat > "$top/SPECS/clickity.spec" <<EOF
+          %global debug_package %{nil}
+          Name:           clickity
+          Version:        $version
+          Release:        1%{?dist}
+          Summary:        Keyboard sounds from Mechvibes sound packs
+          License:        Unspecified
+          Requires:       alsa-lib
+          Recommends:     (zenity or kdialog)
+
+          %description
+          Plays mechanical keyboard and mouse sounds from Mechvibes .zip packs.
+
+          %install
+          cp -a "$stage"/* %{buildroot}/
+
+          %files
+          %{_bindir}/clickity
+          %{_bindir}/clickity-launcher
+          %{_datadir}/applications/clickity.desktop
+          %{_datadir}/icons/hicolor/128x128/apps/clickity.png
+          EOF
+
+          rpmbuild -bb --define "_topdir $top" "$top/SPECS/clickity.spec"
+          cp "$top"/RPMS/*/*.rpm ./
+          ls -lh ./*.rpm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clickity-rpm
+          path: "*.rpm"
